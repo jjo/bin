@@ -36,6 +36,19 @@ kick() {
   else
     echo "no backend: neither mutter nor wlopm+WAYLAND_DISPLAY available" >&2
   fi
+  colortemp
+}
+
+# Re-apply drm-colortemp after resume: the DPMS cycle (and resume itself) can
+# reset the gamma LUT. The helper does a quick VT round-trip so the daemon can
+# set gamma while the compositor drops DRM master; sudoers allows it NOPASSWD.
+colortemp() {
+  for h in /usr/local/bin/drm-colortemp-apply /usr/bin/drm-colortemp-apply; do
+    [ -x "$h" ] || continue
+    sleep 1
+    sudo -n "$h" auto && echo "drm-colortemp re-applied (auto)"
+    return
+  done
 }
 
 [ "${1:-}" = now ] && { RESUME_KICK_DELAY=0 kick; exit; }
