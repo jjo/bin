@@ -56,9 +56,25 @@ colortemp() {
 exec 9>"${XDG_RUNTIME_DIR:-/tmp}/resume-panel-kick.lock"
 flock -n 9 || { echo "already running"; exit 0; }
 
-gdbus monitor --system --dest org.freedesktop.login1 --object-path /org/freedesktop/login1 |
+# Audible feedback that suspend is really starting (and that we're back).
+# A logind delay inhibitor makes logind wait (max InhibitDelayMaxSec, 5s) until
+# the chime has played; it is released right after, then re-armed on resume.
+SND=/usr/share/sounds/freedesktop/stereo
+chime() { [ -r "$SND/$1.oga" ] && timeout 3 pw-play "$SND/$1.oga" 2>/dev/null; }
+arm() {
+  systemd-inhibit --what=sleep --mode=delay --who=resume-panel-kick \
+    --why="suspend chime" sleep infinity &
+  INHIBIT_PID=$!
+}
+release() { [ -n "${INHIBIT_PID:-}" ] && kill "$INHIBIT_PID" 2>/dev/null; INHIBIT_PID=; }
+trap release EXIT
+
+gdbus monitor --system --dest org.freedesktop.login1 --object-path /org/freedesktop/login1 | {
+  arm
   while read -r line; do
     case "$line" in
-      *PrepareForSleep*false*) kick & ;;
+      *PrepareForSleep*true*)  chime device-removed; release; echo "suspending (chime played)" ;;
+      *PrepareForSleep*false*) arm; chime device-added & kick & ;;
     esac
   done
+}
