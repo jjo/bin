@@ -56,6 +56,32 @@ colortemp() {
 exec 9>"${XDG_RUNTIME_DIR:-/tmp}/resume-panel-kick.lock"
 flock -n 9 || { echo "already running"; exit 0; }
 
+# Keyboard backlight: the T2 re-enumerates the keyboard on resume and the LED
+# comes back at 0. Save the level when suspend starts; restore it afterwards via
+# logind (no root), retrying while the LED device reappears.
+KBD=:white:kbd_backlight
+KBD_SAVE="${XDG_RUNTIME_DIR:-/tmp}/kbd-backlight.level"
+kbd_save() { cat "/sys/class/leds/$KBD/brightness" > "$KBD_SAVE" 2>/dev/null || true; }
+kbd_restore() {
+  [ -r "$KBD_SAVE" ] || return 0
+  lvl=$(cat "$KBD_SAVE"); [ "${lvl:-0}" -gt 0 ] 2>/dev/null || return 0
+  # The user service isn't inside a login session, so resolve the graphical one.
+  sid=$(loginctl show-user "$(id -un)" -p Display --value 2>/dev/null)
+  spath=$(busctl call org.freedesktop.login1 /org/freedesktop/login1 \
+    org.freedesktop.login1.Manager GetSession s "$sid" 2>/dev/null | awk '{print $2}' | tr -d '"')
+  [ -n "$spath" ] || { echo "keyboard backlight: no graphical session" >&2; return 0; }
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if [ -e "/sys/class/leds/$KBD/brightness" ] &&
+       busctl call org.freedesktop.login1 "$spath" \
+         org.freedesktop.login1.Session SetBrightness ssu leds "$KBD" "$lvl" 2>/dev/null &&
+       [ "$(cat "/sys/class/leds/$KBD/brightness")" = "$lvl" ]; then
+      echo "keyboard backlight restored ($lvl)"; return 0
+    fi
+    sleep 1
+  done
+  echo "keyboard backlight restore failed (wanted $lvl)" >&2
+}
+
 # Audible feedback that suspend is really starting (and that we're back).
 # A logind delay inhibitor makes logind wait (max InhibitDelayMaxSec, 5s) until
 # the chime has played; it is released right after, then re-armed on resume.
@@ -73,8 +99,8 @@ gdbus monitor --system --dest org.freedesktop.login1 --object-path /org/freedesk
   arm
   while read -r line; do
     case "$line" in
-      *PrepareForSleep*true*)  chime device-removed; release; echo "suspending (chime played)" ;;
-      *PrepareForSleep*false*) arm; chime device-added & kick & ;;
+      *PrepareForSleep*true*)  kbd_save; chime device-removed; release; echo "suspending (chime played)" ;;
+      *PrepareForSleep*false*) arm; chime device-added & kick & kbd_restore & ;;
     esac
   done
 }
