@@ -86,7 +86,11 @@ kbd_restore() {
 # A logind delay inhibitor makes logind wait (max InhibitDelayMaxSec, 5s) until
 # the chime has played; it is released right after, then re-armed on resume.
 SND=/usr/share/sounds/freedesktop/stereo
-chime() { [ -r "$SND/$1.oga" ] && timeout 3 pw-play "$SND/$1.oga" 2>/dev/null; }
+chime() { [ -r "$SND/$1.oga" ] && timeout 3 pw-play "$SND/$1.oga" 2>&1; }
+# pw-play returns once the samples are queued; the DSP filter-chain and the
+# hardware still hold ~0.5-1s of audio. Wait for it to drain before letting
+# logind proceed, or the chime gets cut off by the suspend itself.
+CHIME_DRAIN=${CHIME_DRAIN:-1.2}
 arm() {
   systemd-inhibit --what=sleep --mode=delay --who=resume-panel-kick \
     --why="suspend chime" sleep infinity &
@@ -99,8 +103,17 @@ gdbus monitor --system --dest org.freedesktop.login1 --object-path /org/freedesk
   arm
   while read -r line; do
     case "$line" in
-      *PrepareForSleep*true*)  kbd_save; chime device-removed; release; echo "suspending (chime played)" ;;
-      *PrepareForSleep*false*) arm; chime device-added & kick & kbd_restore & ;;
+      *PrepareForSleep*true*)
+        kbd_save
+        if chime service-logout; then sleep "$CHIME_DRAIN"; echo "suspending (chime played)"
+        else echo "suspending (chime FAILED rc=$?)" >&2; fi
+        release ;;
+      # Resume chime is delayed: right at resume t2bce_audio is still finishing
+      # its deferred resume and wireplumber is re-scanning, so an immediate
+      # chime plays into nothing (after the kick, ~6s, was reliable).
+      *PrepareForSleep*false*) arm
+        { sleep "${RESUME_CHIME_DELAY:-2}"; chime service-login && echo "resumed (chime played)"; } &
+        kick & kbd_restore & ;;
     esac
   done
 }
